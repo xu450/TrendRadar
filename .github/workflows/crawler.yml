@@ -35,16 +35,17 @@ on:
     #   "15 * * * *"     → 每小时第15分钟 / minute 15 every hour
     #   "30 0-14 * * *"  → 北京时间 8:00-22:00 每小时第30分钟 / Beijing 8am-10pm
     #
-    - cron: "33 * * * *"
+    - cron: "41 0,4,8 * * *"
+    - cron: "41 12 * * *"
 
   workflow_dispatch:
 
 concurrency:
   group: crawler-${{ github.ref_name }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 jobs:
@@ -133,83 +134,59 @@ jobs:
             exit 1
           fi
 
-      - name: Run crawler
-        if: success()
-        env:
-          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          DINGTALK_WEBHOOK_URL: ${{ secrets.DINGTALK_WEBHOOK_URL }}
-          WEWORK_WEBHOOK_URL: ${{ secrets.WEWORK_WEBHOOK_URL }}
-          WEWORK_MSG_TYPE: ${{ secrets.WEWORK_MSG_TYPE }}
-          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
-          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
-          EMAIL_TO: ${{ secrets.EMAIL_TO }}
-          EMAIL_SMTP_SERVER: ${{ secrets.EMAIL_SMTP_SERVER }}
-          EMAIL_SMTP_PORT: ${{ secrets.EMAIL_SMTP_PORT }}
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-          NTFY_SERVER_URL: ${{ secrets.NTFY_SERVER_URL }}
-          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
-          BARK_URL: ${{ secrets.BARK_URL }}
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-          # 通用Webhook配置
-          GENERIC_WEBHOOK_URL: ${{ secrets.GENERIC_WEBHOOK_URL }}
-          GENERIC_WEBHOOK_TEMPLATE: ${{ secrets.GENERIC_WEBHOOK_TEMPLATE }}
-          # AI 配置（ai_analysis 和 ai_translation 共享模型配置）
-          AI_ANALYSIS_ENABLED: ${{ secrets.AI_ANALYSIS_ENABLED }}
-          AI_API_KEY: ${{ secrets.AI_API_KEY }}
-          AI_MODEL: ${{ secrets.AI_MODEL }}
-          AI_API_BASE: ${{ secrets.AI_API_BASE }}
-          # 远程存储配置
-          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
-          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
-          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
-          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
-          S3_REGION: ${{ secrets.S3_REGION }}
-          GITHUB_ACTIONS: true
-        run: uv run python -m trendradar
 
-      # --------------------------------------------------------------------------------
-      # ☁️ CLOUDFLARE PAGES DEPLOY / 部署到 Cloudflare Pages（可选）
-      # --------------------------------------------------------------------------------
-      # 将爬虫生成的 index.html 自动部署到 Cloudflare Pages，国内访问比 GitHub Pages 更快。
-      # 仅当下面三个 Secrets 均已配置时才会执行，缺任意一个则自动跳过，不影响其它流程：
-      #   - CLOUDFLARE_API_TOKEN     权限：Account → Cloudflare Pages → Edit
-      #   - CLOUDFLARE_ACCOUNT_ID    Cloudflare 账户 ID
-      #   - CLOUDFLARE_PROJECT_NAME  Cloudflare Pages 项目名（需提前在 Dashboard 创建）
-      # 配置教程详见 README「自动部署到 Cloudflare Pages」章节。
-      # --------------------------------------------------------------------------------
-      - name: Check Cloudflare config
-        if: success()
-        id: cf_check
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_PROJECT_NAME: ${{ secrets.CLOUDFLARE_PROJECT_NAME }}
-        run: |
-          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] && [ -n "$CLOUDFLARE_PROJECT_NAME" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "✅ 检测到 Cloudflare 配置，准备部署到 Cloudflare Pages"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "ℹ️ 未配置 Cloudflare Secrets，跳过 Cloudflare Pages 部署"
-          fi
-
-      - name: Prepare Cloudflare Pages assets
-        if: success() && steps.cf_check.outputs.enabled == 'true'
-        run: |
-          if [ ! -f index.html ]; then
-            echo "❌ 未找到 index.html，请确认爬虫已生成网页报告"
-            exit 1
-          fi
-          rm -rf cloudflare_dist
-          mkdir -p cloudflare_dist
-          cp index.html cloudflare_dist/index.html
-
-      - name: Deploy to Cloudflare Pages
-        if: success() && steps.cf_check.outputs.enabled == 'true'
-        uses: cloudflare/wrangler-action@v3
+      - name: Restore recent crawler data
+        uses: actions/cache/restore@v4
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy cloudflare_dist --project-name=${{ secrets.CLOUDFLARE_PROJECT_NAME }}
+          path: |
+            runtime-data/news
+            runtime-data/rss
+          key: research-monitor-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: research-monitor-
+
+      - name: Run crawler
+        env:
+          AI_ANALYSIS_ENABLED: ${{ github.event.schedule == '41 12 * * *' && vars.RESEARCH_AI_ENABLED == 'true' && 'true' || 'false' }}
+          AI_API_KEY: ${{ github.event.schedule == '41 12 * * *' && vars.RESEARCH_AI_ENABLED == 'true' && secrets.AI_API_KEY || '' }}
+          AI_MODEL: ${{ vars.AI_MODEL }}
+          AI_API_BASE: ${{ vars.AI_API_BASE }}
+        run: uv run --no-sync python -m trendradar
+
+      - name: Archive report and stage Pages artifact
+        run: python3 scripts/prepare_pages.py
+
+      - name: Save recent crawler data
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            runtime-data/news
+            runtime-data/rss
+          key: research-monitor-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Commit daily report
+        run: |
+          git add reports/
+          if ! git diff --staged --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Archive TrendRadar report"
+            git push
+          fi
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages-dist
+
+  deploy:
+    needs: crawl
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
