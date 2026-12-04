@@ -76,6 +76,12 @@ jobs:
           LAST_PAGE=$(( (TOTAL + 99) / 100 ))
           FIRST_RUN_DATE=$(gh api "$API_URL?per_page=100&page=$LAST_PAGE" --jq '.workflow_runs[-1].created_at')
 
+          # The manual Check In workflow records a renewal without deleting run logs.
+          CHECK_IN=$(gh api "repos/${{ github.repository }}/actions/workflows/clean-crawler.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].created_at // empty' 2>/dev/null || true)
+          if [ -n "$CHECK_IN" ]; then
+            FIRST_RUN_DATE="$CHECK_IN"
+          fi
+
           if [ -n "$FIRST_RUN_DATE" ]; then
             CURRENT_TIMESTAMP=$(date +%s)
             FIRST_RUN_TIMESTAMP=$(date -d "$FIRST_RUN_DATE" +%s)
