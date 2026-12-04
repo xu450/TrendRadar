@@ -4,7 +4,7 @@ import re
 import shutil
 from zoneinfo import ZoneInfo
 
-source = Path("runtime-data/html/latest/daily.html")
+source = Path("output/html/latest/daily.html")
 if not source.is_file():
     raise SystemExit("TrendRadar did not generate a daily report")
 
